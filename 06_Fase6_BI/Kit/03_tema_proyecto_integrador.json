@@ -1,0 +1,34 @@
+{
+  "name": "Proyecto Integrador G3",
+  "dataColors": ["#1F3A5F", "#4A78A8", "#9DB4CF", "#E07A2F", "#2E8B57", "#C0392B", "#7A6C9B", "#B7C4D4"],
+  "background": "#FFFFFF",
+  "foreground": "#1F2937",
+  "tableAccent": "#1F3A5F",
+  "good": "#2E8B57",
+  "neutral": "#E0A526",
+  "bad": "#C0392B",
+  "maximum": "#1F3A5F",
+  "center": "#9DB4CF",
+  "minimum": "#EEF2F7",
+  "textClasses": {
+    "title": { "fontFace": "Segoe UI Semibold", "fontSize": 13, "color": "#1F3A5F" },
+    "header": { "fontFace": "Segoe UI Semibold", "fontSize": 11, "color": "#1F3A5F" },
+    "label": { "fontFace": "Segoe UI", "fontSize": 10, "color": "#4B5563" },
+    "callout": { "fontFace": "Segoe UI Semibold", "fontSize": 26, "color": "#1F3A5F" }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "border": [{ "show": false }],
+        "background": [{ "show": true, "color": { "solid": { "color": "#FFFFFF" } }, "transparency": 0 }],
+        "dropShadow": [{ "show": true, "preset": "Bottom", "color": { "solid": { "color": "#000000" } }, "transparency": 88 }],
+        "visualHeader": [{ "show": false }]
+      }
+    },
+    "page": {
+      "*": {
+        "background": [{ "color": { "solid": { "color": "#F3F5F9" } }, "transparency": 0 }]
+      }
+    }
+  }
+}
