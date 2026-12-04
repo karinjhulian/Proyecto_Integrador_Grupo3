@@ -1,0 +1,678 @@
+---
+title: "Proyecto Integrador – Fase 4: Dirección de Marketing"
+subtitle: "Indicadores, mercado, clientes, segmentación y oportunidades para la política de descuentos de una empresa e-commerce (2016–2022)"
+author: "Grupo 3: Rocha Karin, Raña Sebastián, Lecoña Camila"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 4.5)
+options(scipen = 999, digits = 6)
+
+# Formatos para el texto (todos los montos están en dólares estadounidenses)
+pct  <- function(x, d = 1) paste0(format(round(100 * x, d), nsmall = d), " %")
+usd  <- function(x) paste0("$", format(round(x), big.mark = ","))
+musd <- function(x, d = 1) paste0(format(round(x / 1e6, d), nsmall = d), " M")
+fp   <- function(p) ifelse(p < 0.001, "< 0.001", paste0("= ", sprintf("%.3f", p)))
+azul <- "#2C5F8A"
+```
+
+# Planteamiento
+
+## Hilo conductor del proyecto
+
+| Fase | Resultado que usa esta fase |
+|---|---|
+| Fase 1: problema y meta SMART | Aumentar el ingreso neto anual de 105.9 a por lo menos 109.0 millones de USD (≈ +3 %) en 12 meses, con un descuento cedido de como máximo 1.5 % del ingreso bruto y sin que las unidades caigan más de 2 % |
+| Fase 2: data warehouse | `MarketingDW`, fuente de todos los datos de ventas |
+| Fase 3: estadística y modelización | La hipótesis central no se sostiene: las campañas no aumentan el ingreso bruto, las unidades ni la frecuencia de compra. El escenario elegido es la optimización con un **descuento fijo de 5 %** en todas las campañas |
+| Fase 4: Dirección Financiera | La evaluación financiera confirma el escenario elegido; el único supuesto fue la proporción de ventas que se perdería al reducir el descuento (λ = 0 %, 7.5 % o 14.9 %) |
+
+## Papel de esta fase
+
+La parte de marketing mira el problema desde el **mercado y los clientes**, y responde cinco preguntas:
+
+1. **Indicadores:** ¿cuál es la situación comercial de la empresa?
+2. **Mercado:** ¿cómo se comportan las ventas por año, mes, categoría y medio de pago?
+3. **Clientes:** ¿quiénes son, cuánto compran y qué tan fieles son?
+4. **Segmentación:** ¿qué segmentos existen y alguno depende del descuento, de modo que podría irse si el descuento se reduce?
+5. **Oportunidades:** ¿qué acciones permiten aplicar la nueva política sin perder clientes, y cómo se medirá su efecto?
+
+La pregunta 4 conecta con la evaluación financiera: si un segmento solo compra con descuento, su ingreso es el **ingreso en riesgo** al reducir los descuentos, y permite contrastar con datos el supuesto λ.
+
+## Definiciones
+
+| Concepto | Definición |
+|---|---|
+| Ingreso bruto | subtotal = cantidad × precio, sin descuento |
+| Ingreso neto | `monto_venta` = subtotal × (1 − descuento) |
+| Orden con campaña | orden con campaña asignada (`campaña_key` distinto de −1) |
+| Aumento necesario | aumento del ingreso bruto que compensa un descuento *d*: *d* / (1 − *d*) |
+| Dependencia del descuento | porcentaje de las órdenes de un cliente que se hicieron en campaña |
+| Recencia, frecuencia, valor monetario | días desde la última compra al 31/12/2022, número de órdenes e ingreso neto del cliente |
+| Tasa de devolución | devoluciones por cada 100 líneas de venta |
+
+Todos los montos están en **dólares estadounidenses (USD)**, porque la empresa opera en Estados Unidos.
+
+# Datos
+
+Los datos de ventas, clientes, productos, campañas y medios de pago se leen del data warehouse `MarketingDW` (Fase 2). Tres datos no están en el DW y se leen de la base transaccional `MarketingOLTP`, sin modificar el DW:
+
+- la **fecha exacta** y el **cliente** de cada orden (`orders`), para medir recencia, retención y el efecto de cada campaña frente a sus días vecinos, y para relacionar los clientes del DW con los del OLTP;
+- las **calificaciones** de productos (`customer_product_ratings`), para medir satisfacción;
+- las **devoluciones** (`returns`), para medir problemas de la experiencia de compra, con la categoría de cada producto (`product`, `subcategory` y `category`).
+
+```{r paquetes}
+paquetes <- c("dplyr", "tidyr", "ggplot2", "scales", "knitr", "DBI", "odbc")
+faltan <- paquetes[!paquetes %in% rownames(installed.packages())]
+repositorio <- if (getRversion() >= "4.2") "https://cloud.r-project.org" else "https://packagemanager.posit.co/cran/2022-04-01"
+if (length(faltan) > 0) install.packages(faltan, repos = repositorio)
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(DBI)
+```
+
+## Conexión a SQL Server
+
+```{r conexion}
+servidor <- "T003-Fila2-12"   # nombre de tu servidor SQL Server (el mismo que aparece en SSMS)
+
+drivers <- unique(odbc::odbcListDrivers()$name)
+driver  <- intersect(c("SQL Server Native Client 11.0", "ODBC Driver 17 for SQL Server",
+                       "ODBC Driver 13 for SQL Server", "SQL Server"), drivers)[1]
+if (is.na(driver)) stop("No se encontró un driver ODBC de SQL Server en este equipo.")
+
+conectar <- function(base) {
+  dbConnect(odbc::odbc(), Driver = driver, Server = servidor,
+            Database = base, Trusted_Connection = "Yes")
+}
+
+con_dw   <- conectar("MarketingDW")
+con_oltp <- conectar("MarketingOLTP")
+```
+
+## Lectura de los datos
+
+```{r lectura}
+fact      <- dbGetQuery(con_dw, "SELECT * FROM FACT_VENTAS")
+productos <- dbGetQuery(con_dw, "SELECT producto_key, category_name FROM DIM_PRODUCTO")
+pagos     <- dbGetQuery(con_dw, "SELECT metodo_pago_key, payment_method FROM DIM_METODO_PAGO")
+
+# El nombre de DIM_CAMPAÑA se busca dentro de SQL Server para evitar problemas con la ñ
+campanas <- dbGetQuery(con_dw, "SET NOCOUNT ON;
+  DECLARE @t NVARCHAR(200) = (SELECT TOP 1 name FROM sys.tables WHERE name LIKE 'DIM[_]CAMP%');
+  DECLARE @q NVARCHAR(400) = N'SELECT * FROM ' + QUOTENAME(@t);
+  EXEC(@q);")
+
+# Las columnas con ñ se renombran para evitar problemas de codificación
+names(fact)[grepl("^campa.{1,3}a_key$", names(fact))]         <- "campana_key"
+names(campanas)[grepl("^campa.{1,3}a_key$", names(campanas))] <- "campana_key"
+
+orders  <- dbGetQuery(con_oltp, "SELECT order_id, customer_id, order_date FROM orders")
+prod_oltp <- dbGetQuery(con_oltp, "SELECT p.product_id, c.category_name
+                                   FROM product p
+                                   JOIN subcategory s ON p.subcategory_id = s.subcategory_id
+                                   JOIN category c ON s.category_id = c.category_id")
+ratings <- dbGetQuery(con_oltp, "SELECT customer_id, product_id, ratings, sentiment FROM customer_product_ratings")
+devol   <- dbGetQuery(con_oltp, "SELECT order_id, product_id, reason, amount_refunded FROM returns")
+
+orders$order_date     <- as.Date(orders$order_date)
+ratings$ratings       <- as.numeric(ratings$ratings)
+devol$amount_refunded <- as.numeric(devol$amount_refunded)
+```
+
+## Tablas de análisis
+
+Se construye una tabla de **órdenes** y, a partir de ella, una tabla de **clientes** con un registro por cliente.
+
+```{r tablas}
+ordenes <- fact %>%
+  group_by(order_id) %>%
+  summarise(cliente_key     = first(cliente_key),
+            campana_key     = first(campana_key),
+            metodo_pago_key = first(metodo_pago_key),
+            bruto    = sum(subtotal),
+            neto     = sum(monto_venta),
+            unidades = sum(quantity),
+            lineas   = n(),
+            .groups = "drop") %>%
+  mutate(campana = ifelse(campana_key == -1, "Sin campaña", "Con campaña")) %>%
+  inner_join(orders, by = "order_id") %>%
+  mutate(anio = as.integer(format(order_date, "%Y")),
+         mes  = as.integer(format(order_date, "%m")))
+
+# Relación entre el cliente del DW (cliente_key) y el del OLTP (customer_id), a través de la orden
+clientes <- distinct(ordenes, cliente_key, customer_id)
+
+fecha_corte <- as.Date("2022-12-31")
+anios <- length(unique(ordenes$anio))
+
+clientes_kpi <- ordenes %>%
+  group_by(cliente_key) %>%
+  summarise(ordenes      = n(),
+            ordenes_camp = sum(campana == "Con campaña"),
+            ticket       = mean(neto),
+            neto         = sum(neto),
+            bruto        = sum(bruto),
+            ultima       = max(order_date),
+            .groups = "drop") %>%
+  mutate(dependencia = ordenes_camp / ordenes,
+         descuento   = bruto - neto,
+         recencia    = as.numeric(fecha_corte - ultima),
+         neto_anual  = neto / anios) %>%
+  inner_join(clientes, by = "cliente_key")
+
+c(ordenes = nrow(ordenes), clientes = nrow(clientes_kpi), lineas = nrow(fact))
+```
+
+# Indicadores de marketing
+
+```{r indicadores}
+camp_ord <- ordenes %>% filter(campana == "Con campaña")
+p_global <- mean(ordenes$campana == "Con campaña")
+d_prom   <- 1 - sum(camp_ord$neto) / sum(camp_ord$bruto)
+
+indicadores <- data.frame(
+  Indicador = c("Ingreso bruto", "Ingreso neto", "Descuento cedido", "Órdenes",
+                "Valor medio de la orden (neto)", "Unidades por orden", "Productos (líneas) por orden",
+                "Clientes", "Órdenes con campaña", "Descuento promedio en campaña",
+                "Aumento necesario para compensar el descuento",
+                "Tasa de devolución", "Devoluciones sin reembolso",
+                "Calificación media", "Reseñas positivas"),
+  Formula = c("Suma de cantidad × precio", "Suma de bruto × (1 − descuento)", "Bruto − neto",
+              "Conteo de órdenes", "Ingreso neto / órdenes", "Unidades / órdenes", "Líneas / órdenes",
+              "Clientes con órdenes", "Órdenes con campaña / órdenes", "1 − neto / bruto de las órdenes con campaña",
+              "d / (1 − d)", "Devoluciones / líneas de venta", "Devoluciones con monto reembolsado = 0",
+              "Promedio de calificaciones (1 a 5)", "Reseñas con sentimiento positivo / reseñas"),
+  Resultado = c(paste0(musd(sum(fact$subtotal)), " USD"), paste0(musd(sum(fact$monto_venta)), " USD"),
+                paste0(musd(sum(fact$subtotal) - sum(fact$monto_venta)), " USD (",
+                       pct(1 - sum(fact$monto_venta) / sum(fact$subtotal)), " del bruto)"),
+                paste0(format(nrow(ordenes), big.mark = ","), " (", format(round(nrow(ordenes) / anios), big.mark = ","), " por año)"),
+                usd(mean(ordenes$neto)), round(mean(ordenes$unidades), 1), round(mean(ordenes$lineas), 2),
+                nrow(clientes_kpi), pct(p_global), pct(d_prom), pct(d_prom / (1 - d_prom)),
+                pct(nrow(devol) / nrow(fact), 2), pct(mean(devol$amount_refunded == 0), 0),
+                round(mean(ratings$ratings), 2), pct(mean(ratings$sentiment == "good"), 0)))
+kable(indicadores, col.names = c("Indicador", "Fórmula", "Resultado 2016–2022"),
+      caption = "Indicadores de marketing")
+```
+
+**Interpretación.** En siete años la empresa cedió `r musd(sum(fact$subtotal) - sum(fact$monto_venta))` USD en descuentos. Con un descuento promedio de `r pct(d_prom)` en campaña, el ingreso bruto de las campañas tendría que subir `r pct(d_prom / (1 - d_prom))` para compensarlo; la Fase 3 mostró que no sube. Los indicadores de experiencia (calificación de `r round(mean(ratings$ratings), 2)` sobre 5 y solo `r pct(mean(ratings$sentiment == "good"), 0)` de reseñas positivas) son el punto más débil.
+
+# Análisis de mercado
+
+## Ventas por año y por mes
+
+```{r mercado_anio, fig.height = 3.8}
+por_anio <- ordenes %>%
+  group_by(anio) %>%
+  summarise(neto = sum(neto), ordenes = n(), .groups = "drop")
+
+ggplot(por_anio, aes(factor(anio), neto / 1e6)) +
+  geom_col(fill = azul) +
+  geom_text(aes(label = format(round(neto / 1e6, 1), nsmall = 1)), vjust = -0.4, size = 3.3) +
+  labs(title = "Ingreso neto por año (millones de USD)", x = NULL, y = NULL) +
+  theme_minimal()
+```
+
+```{r mercado_mes, fig.height = 3.5}
+meses <- c("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic")
+por_mes <- ordenes %>% count(mes)
+
+ggplot(por_mes, aes(factor(mes, labels = meses), n)) +
+  geom_col(fill = azul) +
+  labs(title = "Órdenes por mes del año (siete años acumulados)", x = NULL, y = "Órdenes") +
+  theme_minimal()
+
+var_anual <- (max(por_anio$neto) - min(por_anio$neto)) / mean(por_anio$neto)
+```
+
+**Interpretación.** El ingreso neto anual se mantiene entre `r musd(min(por_anio$neto))` y `r musd(max(por_anio$neto))` USD, sin tendencia (la diferencia entre el mejor y el peor año es de `r pct(var_anual)` del promedio). Aunque hubo campañas todos los años, las ventas no crecieron. La demanda también es pareja entre meses: febrero tiene menos órdenes solo porque tiene menos días.
+
+## Ventas por categoría
+
+```{r mercado_cat, fig.height = 5.5}
+lineas_cat <- fact %>%
+  inner_join(productos, by = "producto_key") %>%
+  mutate(con_campana = campana_key != -1)
+
+cat_kpi <- lineas_cat %>%
+  group_by(category_name) %>%
+  summarise(neto = sum(monto_venta),
+            camp = sum(monto_venta[con_campana]) / sum(monto_venta),
+            lineas = n(),
+            .groups = "drop") %>%
+  mutate(participacion = neto / sum(neto))
+
+ggplot(cat_kpi, aes(reorder(category_name, neto), neto / 1e6)) +
+  geom_col(fill = azul) +
+  coord_flip() +
+  labs(title = "Ingreso neto 2016–2022 por categoría (millones de USD)", x = NULL, y = NULL) +
+  theme_minimal()
+```
+
+**Interpretación.** `r cat_kpi$category_name[which.max(cat_kpi$neto)]` es la categoría líder con `r pct(max(cat_kpi$participacion))` del ingreso neto y `r cat_kpi$category_name[which.min(cat_kpi$neto)]` la menor con `r pct(min(cat_kpi$participacion))`. Las 20 categorías tienen un peso parecido: es un portafolio muy repartido, sin una categoría dominante.
+
+## Medios de pago
+
+```{r mercado_pago}
+pago <- ordenes %>%
+  inner_join(pagos, by = "metodo_pago_key") %>%
+  group_by(payment_method) %>%
+  summarise(ordenes = n(), camp = mean(campana == "Con campaña"), .groups = "drop") %>%
+  mutate(part = pct(ordenes / sum(ordenes)), camp = pct(camp))
+kable(pago, col.names = c("Medio de pago", "Órdenes", "Órdenes con campaña", "Participación"),
+      caption = "Órdenes por medio de pago")
+```
+
+Cada medio de pago concentra cerca de un quinto de las órdenes y el uso de campañas es igual en todos, por lo que el medio de pago no sirve para segmentar ni para dirigir promociones.
+
+# Análisis de clientes
+
+## Perfil
+
+```{r perfil}
+kpi_clientes <- data.frame(
+  Indicador = c("Clientes", "Órdenes por cliente al año", "Ingreso neto por cliente al año",
+                "Descuento recibido por cliente al año", "Órdenes hechas en campaña",
+                "Recencia mediana (días desde la última compra)"),
+  Valor = c(nrow(clientes_kpi),
+            round(mean(clientes_kpi$ordenes) / anios, 1),
+            usd(mean(clientes_kpi$neto_anual)),
+            usd(mean(clientes_kpi$descuento) / anios),
+            pct(p_global),
+            median(clientes_kpi$recencia)))
+kable(kpi_clientes, caption = "Perfil de los clientes (2016–2022)")
+```
+
+```{r perfil_dist}
+resumen <- function(x) round(c(min(x), quantile(x, c(.25, .5), names = FALSE), mean(x),
+                               quantile(x, .75, names = FALSE), max(x)), 2)
+dist <- data.frame(c("Órdenes (frecuencia)", "Ingreso neto anual (USD)", "Valor medio de la orden (USD)",
+                     "Órdenes en campaña (%)", "Recencia (días)"),
+                   rbind(resumen(clientes_kpi$ordenes), resumen(clientes_kpi$neto_anual),
+                         resumen(clientes_kpi$ticket), resumen(100 * clientes_kpi$dependencia),
+                         resumen(clientes_kpi$recencia)))
+kable(dist, col.names = c("Variable", "Mínimo", "Q1", "Mediana", "Media", "Q3", "Máximo"),
+      caption = "Distribución de las variables por cliente", format.args = list(big.mark = ","))
+```
+
+## Retención y concentración
+
+La **tasa de retención** es el porcentaje de los clientes que compraron en un año y volvieron a comprar el año siguiente. La **concentración** se mide con el índice de Gini (0 = todos los clientes generan lo mismo; 1 = un solo cliente genera todo) y con el peso del 20 % de clientes que más compra.
+
+```{r retencion}
+activos <- ordenes %>% distinct(cliente_key, anio)
+
+retencion <- activos %>%
+  group_by(anio) %>%
+  summarise(clientes_activos = n(), .groups = "drop") %>%
+  mutate(retenidos = sapply(anio, function(a)
+           length(intersect(activos$cliente_key[activos$anio == a],
+                            activos$cliente_key[activos$anio == a + 1]))),
+         retencion = ifelse(anio == max(anio), NA, retenidos / clientes_activos))
+
+kable(retencion %>% mutate(retencion = ifelse(is.na(retencion), "–", pct(retencion))),
+      col.names = c("Año", "Clientes activos", "Compraron también el año siguiente", "Tasa de retención"),
+      caption = "Clientes activos y retención por año")
+
+x <- sort(clientes_kpi$neto)
+gini <- sum((2 * seq_along(x) - length(x) - 1) * x) / (length(x) * sum(x))
+top20 <- sum(head(sort(clientes_kpi$neto, decreasing = TRUE), round(0.2 * nrow(clientes_kpi)))) / sum(clientes_kpi$neto)
+rho_dep <- cor.test(clientes_kpi$dependencia, clientes_kpi$neto, method = "spearman", exact = FALSE)
+```
+
+**Interpretación.** La empresa tiene `r nrow(clientes_kpi)` clientes que compran `r round(mean(clientes_kpi$ordenes) / anios, 1)` veces al año. La retención anual promedio es de `r pct(mean(retencion$retencion, na.rm = TRUE))`: `r ifelse(min(retencion$retencion, na.rm = TRUE) == 1, "ningún cliente dejó de comprar de un año a otro en todo el período", "muy pocos clientes dejan de comprar de un año a otro")`. El gasto está muy poco concentrado: el índice de Gini es `r round(gini, 2)` y el 20 % de clientes que más compra genera `r pct(top20)` del ingreso neto, lejos del 80 % del principio de Pareto. El uso de campañas no se relaciona con el gasto del cliente (ρ de Spearman = `r round(rho_dep$estimate, 2)`, *p* `r fp(rho_dep$p.value)`).
+
+# Segmentación de clientes
+
+La segmentación se hace con dos criterios complementarios:
+
+1. **Valor y comportamiento de compra**, con el modelo RFM (recencia, frecuencia y valor monetario).
+2. **Sensibilidad al descuento**, que es el criterio que importa para la nueva política.
+
+## Segmentación RFM
+
+Cada cliente recibe un puntaje de 1 a 5 en cada dimensión según su quintil (5 = mejor: más reciente, más frecuente o de mayor valor). La frecuencia y el valor se promedian en un puntaje FM, y los segmentos se definen así:
+
+| Segmento | Regla | Descripción |
+|---|---|---|
+| Campeones | R ≥ 4 y FM ≥ 4 | Compran seguido, mucho y hace poco |
+| Leales | R ≥ 3 y FM ≥ 3 (sin ser campeones) | Buen valor y compra reciente |
+| En riesgo (alto valor) | R ≤ 2 y FM ≥ 3 | Buen valor, pero llevan más tiempo sin comprar |
+| Recientes o potenciales | R ≥ 4 y FM ≤ 2 | Compraron hace poco, con menor valor |
+| Necesitan atención | R = 3 y FM ≤ 2 | Valor bajo y recencia media |
+| Hibernando | R ≤ 2 y FM ≤ 2 | Valor bajo y más tiempo sin comprar |
+
+```{r rfm}
+orden_seg <- c("Campeones", "Leales", "En riesgo (alto valor)", "Recientes o potenciales",
+               "Necesitan atención", "Hibernando")
+
+clientes_kpi <- clientes_kpi %>%
+  mutate(R  = ntile(-recencia, 5),
+         F  = ntile(ordenes, 5),
+         M  = ntile(neto, 5),
+         FM = round((F + M) / 2),
+         segmento = case_when(R >= 4 & FM >= 4 ~ "Campeones",
+                              R >= 3 & FM >= 3 ~ "Leales",
+                              R <= 2 & FM >= 3 ~ "En riesgo (alto valor)",
+                              R >= 4 ~ "Recientes o potenciales",
+                              R == 3 ~ "Necesitan atención",
+                              TRUE   ~ "Hibernando"),
+         segmento = factor(segmento, levels = orden_seg))
+
+tabla_rfm <- clientes_kpi %>%
+  group_by(segmento) %>%
+  summarise(clientes   = n(),
+            pct_cli    = pct(n() / nrow(clientes_kpi)),
+            pct_ing    = pct(sum(neto) / sum(clientes_kpi$neto)),
+            neto_anual = usd(mean(neto_anual)),
+            ordenes    = round(mean(ordenes)),
+            recencia   = round(mean(recencia)),
+            camp       = pct(mean(dependencia), 0),
+            .groups = "drop")
+kable(tabla_rfm, col.names = c("Segmento", "Clientes", "% de clientes", "% del ingreso neto",
+                               "Ingreso neto anual por cliente", "Órdenes (2016–2022)",
+                               "Días sin comprar", "Órdenes con campaña"),
+      caption = "Segmentos RFM")
+```
+
+```{r rfm_graf, fig.height = 4}
+peso <- clientes_kpi %>%
+  group_by(segmento) %>%
+  summarise(Clientes = n() / nrow(clientes_kpi), `Ingreso neto` = sum(neto) / sum(clientes_kpi$neto),
+            .groups = "drop") %>%
+  pivot_longer(-segmento)
+
+ggplot(peso, aes(segmento, value, fill = name)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = percent) +
+  scale_fill_manual(values = c("#9DB4CF", "#1F3A5F")) +
+  labs(title = "Peso de cada segmento", x = NULL, y = NULL, fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom", axis.text.x = element_text(angle = 15, hjust = 1))
+
+kw_dep <- kruskal.test(dependencia ~ segmento, data = clientes_kpi)
+riesgo_seg <- tabla_rfm %>% filter(segmento == "En riesgo (alto valor)")
+intervalo <- ordenes %>%
+  arrange(cliente_key, order_date) %>%
+  group_by(cliente_key) %>%
+  summarise(dias = mean(as.numeric(diff(order_date))), .groups = "drop") %>%
+  summarise(mediana = median(dias)) %>% pull(mediana)
+```
+
+**Interpretación.** Los segmentos de mayor valor (campeones, leales y en riesgo) compran más veces, no órdenes más grandes. El segmento **en riesgo (alto valor)** reúne `r riesgo_seg$clientes` clientes y `r riesgo_seg$pct_ing` del ingreso neto, y lleva en promedio `r riesgo_seg$recencia` días sin comprar, cuando un cliente típico compra en promedio cada `r round(intervalo)` días; es el segmento prioritario para acciones de retención. El porcentaje de órdenes en campaña es prácticamente el mismo en todos los segmentos (Kruskal-Wallis, *p* `r fp(kw_dep$p.value)`): **las campañas no atraen a un tipo de cliente en particular**.
+
+## Sensibilidad al descuento
+
+Si todos los clientes respondieran igual a las campañas, cada uno tendría cerca de `r pct(p_global)` de sus órdenes en campaña, con alguna variación por azar. Un cliente es **dependiente del descuento** solo si su porcentaje es significativamente mayor que el de la empresa. Para cada cliente se aplica una **prueba binomial**, con el ajuste de Benjamini-Hochberg porque se hacen `r nrow(clientes_kpi)` pruebas a la vez, y una **prueba chi-cuadrado de homogeneidad** para toda la base:
+
+- **H₀:** todos los clientes tienen la misma probabilidad de comprar en campaña.
+- **H₁:** algunos clientes compran en campaña con más frecuencia que otros.
+
+```{r sensibilidad}
+clientes_kpi <- clientes_kpi %>%
+  rowwise() %>%
+  mutate(p_mayor = binom.test(ordenes_camp, ordenes, p_global, alternative = "greater")$p.value) %>%
+  ungroup() %>%
+  mutate(p_mayor_aj = p.adjust(p_mayor, "BH"),
+         dependiente = p_mayor_aj < 0.05)
+
+chi_homog <- chisq.test(cbind(clientes_kpi$ordenes_camp, clientes_kpi$ordenes - clientes_kpi$ordenes_camp))
+sin_ajuste <- sum(clientes_kpi$p_mayor < 0.05)
+
+kable(data.frame("Chi-cuadrado de homogeneidad", round(chi_homog$statistic, 2),
+                 chi_homog$parameter, round(chi_homog$p.value, 4),
+                 sin_ajuste, sum(clientes_kpi$dependiente)),
+      col.names = c("Prueba", "Chi-cuadrado", "gl", "Valor p", "Clientes con p < .05 sin ajuste",
+                    "Clientes dependientes con ajuste"), row.names = FALSE)
+```
+
+```{r embudo, fig.height = 4.5}
+limites <- data.frame(n = seq(min(clientes_kpi$ordenes), max(clientes_kpi$ordenes))) %>%
+  mutate(inf = p_global - 1.96 * sqrt(p_global * (1 - p_global) / n),
+         sup = p_global + 1.96 * sqrt(p_global * (1 - p_global) / n))
+
+ggplot(clientes_kpi, aes(ordenes, dependencia)) +
+  geom_ribbon(data = limites, aes(x = n, ymin = inf, ymax = sup), inherit.aes = FALSE, fill = "grey85") +
+  geom_point(color = azul, alpha = 0.6) +
+  geom_hline(yintercept = p_global, color = "#C0392B", linetype = "dashed") +
+  scale_y_continuous(labels = percent) +
+  labs(title = "Dependencia del descuento de cada cliente",
+       subtitle = "Banda gris: variación esperada solo por azar (95 %); línea roja: promedio de la empresa",
+       x = "Órdenes del cliente", y = "Órdenes en campaña (%)") +
+  theme_minimal()
+```
+
+**Interpretación.** La prueba chi-cuadrado no rechaza H₀ (*p* `r fp(chi_homog$p.value)`): las diferencias entre clientes en el uso de campañas son las que se esperarían **solo por azar**. Sin ajuste, `r sin_ajuste` clientes aparecen por encima del promedio con *p* < .05, aproximadamente lo que se espera por casualidad al hacer `r nrow(clientes_kpi)` pruebas; tras el ajuste, `r ifelse(sum(clientes_kpi$dependiente) == 0, "**ningún cliente es dependiente del descuento**", paste(sum(clientes_kpi$dependiente), "clientes son dependientes del descuento"))`.
+
+## Ingreso en riesgo al reducir el descuento
+
+```{r riesgo}
+riesgo <- sum(clientes_kpi$neto[clientes_kpi$dependiente]) / sum(clientes_kpi$neto)
+
+# Criterio prudente: clientes sobre la banda de azar (sin ajuste), suponiendo que pierden todas sus compras en campaña
+sobre_banda <- clientes_kpi %>%
+  filter(dependencia > p_global + 1.96 * sqrt(p_global * (1 - p_global) / ordenes))
+riesgo_prudente <- sum(sobre_banda$neto * sobre_banda$dependencia) / sum(clientes_kpi$neto)
+
+data.frame(Medida = c("Clientes dependientes del descuento (con ajuste)",
+                      "Ingreso neto de esos clientes (% del total)",
+                      "Clientes sobre la banda de azar (sin ajuste)",
+                      "Ingreso en campaña de esos clientes (% del total)",
+                      "Supuesto conservador de la evaluación financiera (lambda)"),
+           Valor = c(sum(clientes_kpi$dependiente), pct(riesgo, 2),
+                     nrow(sobre_banda), pct(riesgo_prudente, 2), "7.5 %")) %>%
+  kable(caption = "Ingreso en riesgo al reducir los descuentos")
+```
+
+**Interpretación.** Con el ajuste por comparaciones múltiples, el ingreso en riesgo es de `r pct(riesgo, 2)`. Incluso con un criterio prudente, que toma a todos los clientes por encima de la banda de azar y supone que perderían **todas** sus compras en campaña, el riesgo sería de `r pct(riesgo_prudente, 2)` del ingreso neto, menos que el 7.5 % del escenario conservador de la evaluación financiera. Los datos de clientes indican que el escenario conservador es prudente. Sin embargo, como la empresa nunca dejó de hacer campañas, la pérdida real solo puede confirmarse con una **prueba controlada**, que se propone en las oportunidades comerciales.
+
+# Satisfacción y devoluciones
+
+## Calificaciones
+
+```{r ratings}
+ratings <- ratings %>%
+  inner_join(clientes, by = "customer_id") %>%
+  inner_join(prod_oltp, by = "product_id") %>%
+  inner_join(select(clientes_kpi, cliente_key, segmento), by = "cliente_key")
+
+sat_cat <- ratings %>%
+  group_by(category_name) %>%
+  summarise(calificaciones = n(), promedio = round(mean(ratings), 2),
+            positivos = round(100 * mean(sentiment == "good"), 1), .groups = "drop")
+kw_cat <- kruskal.test(ratings ~ category_name, data = ratings)
+kw_seg <- kruskal.test(ratings ~ segmento, data = ratings)
+```
+
+La calificación promedio es de `r round(mean(ratings$ratings), 2)` sobre 5 y `r pct(mean(ratings$sentiment == "bad"))` de las reseñas son negativas. No hay diferencias significativas entre categorías (Kruskal-Wallis, *p* `r fp(kw_cat$p.value)`) ni entre segmentos (*p* `r fp(kw_seg$p.value)`): la satisfacción es **media y pareja en toda la empresa**. Los clientes compran mucho, pero la mitad no queda conforme con lo que compra.
+
+## Devoluciones
+
+Los motivos de devolución se agrupan en tres tipos según quién origina el problema.
+
+```{r devoluciones}
+devol <- devol %>%
+  inner_join(select(ordenes, order_id, campana), by = "order_id") %>%
+  mutate(tipo = case_when(
+    reason %in% c("Defective product", "Product damaged during shipping", "Received wrong product",
+                  "Item not as described", "Product didn't meet expectations") ~ "Producto o envío",
+    reason == "Found a better deal" ~ "Precio (encontró una mejor oferta)",
+    TRUE ~ "Decisión del cliente"))
+
+lin_camp <- fact %>% mutate(campana = ifelse(campana_key == -1, "Sin campaña", "Con campaña")) %>% count(campana, name = "lineas")
+tasa_dev <- devol %>% count(campana, name = "devoluciones") %>%
+  inner_join(lin_camp, by = "campana") %>%
+  mutate(tasa = round(100 * devoluciones / lineas, 2))
+chi_dev <- chisq.test(cbind(tasa_dev$devoluciones, tasa_dev$lineas - tasa_dev$devoluciones))
+kable(tasa_dev, col.names = c("Tipo de orden", "Devoluciones", "Líneas de venta", "Devoluciones por 100 líneas"),
+      caption = "Tasa de devolución con y sin campaña")
+
+tipos <- devol %>%
+  count(tipo, campana) %>%
+  group_by(campana) %>% mutate(p = n / sum(n)) %>% ungroup() %>%
+  select(-n) %>% pivot_wider(names_from = campana, values_from = p) %>%
+  mutate(across(-tipo, ~ pct(.x)))
+kable(tipos, col.names = c("Tipo de motivo", names(tipos)[-1]),
+      caption = "Motivos de devolución con y sin campaña (% de las devoluciones)")
+
+chi_precio <- chisq.test(table(devol$tipo == "Precio (encontró una mejor oferta)", devol$campana))
+prod_envio <- mean(devol$tipo == "Producto o envío")
+```
+
+**Interpretación.** La tasa de devolución no cambia con la campaña (*p* `r fp(chi_dev$p.value)`), y la proporción de devoluciones porque el cliente encontró una mejor oferta tampoco (*p* `r fp(chi_precio$p.value)`): los clientes no son especialmente sensibles al precio. La causa más frecuente de devolución son los **problemas del producto o del envío** (`r pct(prod_envio)`), que la empresa sí puede corregir.
+
+## Indicadores de marketing por categoría
+
+```{r categorias}
+dev_cat <- devol %>% inner_join(prod_oltp, by = "product_id") %>% count(category_name, name = "devoluciones")
+
+cat_tabla <- cat_kpi %>%
+  inner_join(select(sat_cat, category_name, promedio, positivos), by = "category_name") %>%
+  inner_join(dev_cat, by = "category_name") %>%
+  mutate(tasa_dev = 100 * devoluciones / lineas) %>%
+  arrange(desc(participacion))
+
+kable(cat_tabla %>% transmute(category_name, pct(participacion), pct(camp), promedio, positivos, round(tasa_dev, 2)),
+      col.names = c("Categoría", "Ingreso neto (%)", "Ingreso en campaña (%)", "Calificación promedio",
+                    "Reseñas positivas (%)", "Devoluciones por 100 líneas"),
+      caption = "Indicadores de marketing por categoría")
+```
+
+El porcentaje del ingreso que se vende en campaña es casi igual en todas las categorías (entre `r pct(min(cat_tabla$camp))` y `r pct(max(cat_tabla$camp))`), por lo que ninguna depende más de las campañas. Las categorías de mayor peso y calificación por debajo del promedio son las primeras candidatas para revisar la calidad.
+
+# Resultado de cada campaña frente a sus días vecinos
+
+Cada campaña ocurre siempre en la misma semana del año, por lo que su efecto se mezcla con la estacionalidad. Para controlarlo, el ingreso bruto diario de los días de cada campaña se compara con el de los **21 días anteriores y posteriores sin campaña del mismo año**. El aumento observado se compara con el **aumento necesario** para compensar el descuento de esa campaña. El intervalo de confianza (95 %) se calcula con los siete años de cada campaña.
+
+```{r campanas}
+diario <- ordenes %>%
+  group_by(order_date) %>%
+  summarise(bruto = sum(bruto), .groups = "drop") %>%
+  right_join(data.frame(order_date = seq(min(ordenes$order_date), max(ordenes$order_date), by = "day")),
+             by = "order_date") %>%
+  mutate(bruto = ifelse(is.na(bruto), 0, bruto))
+
+dias_camp <- ordenes %>% filter(campana == "Con campaña") %>% distinct(campana_key, anio, order_date)
+
+efecto_anual <- dias_camp %>%
+  group_by(campana_key, anio) %>%
+  summarise(ini = min(order_date), fin = max(order_date), .groups = "drop") %>%
+  rowwise() %>%
+  mutate(bruto_camp = mean(diario$bruto[diario$order_date >= ini & diario$order_date <= fin]),
+         bruto_vec  = mean(diario$bruto[(diario$order_date >= ini - 21 & diario$order_date < ini |
+                                          diario$order_date > fin & diario$order_date <= fin + 21) &
+                                         !diario$order_date %in% dias_camp$order_date])) %>%
+  ungroup() %>%
+  mutate(aumento = bruto_camp / bruto_vec - 1)
+
+desc_camp <- ordenes %>% filter(campana == "Con campaña") %>%
+  group_by(campana_key) %>%
+  summarise(d = 1 - sum(neto) / sum(bruto), .groups = "drop")
+
+efecto <- efecto_anual %>%
+  group_by(campana_key) %>%
+  summarise(observado = mean(aumento),
+            lim_sup = mean(aumento) + qt(0.975, n() - 1) * sd(aumento) / sqrt(n()),
+            .groups = "drop") %>%
+  inner_join(desc_camp, by = "campana_key") %>%
+  inner_join(select(campanas, campana_key, campaign_name, offer_week), by = "campana_key") %>%
+  mutate(necesario = d / (1 - d),
+         cubre = ifelse(lim_sup >= necesario, "Sí", "No")) %>%
+  arrange(desc(observado))
+
+kable(efecto %>% transmute(campaign_name, offer_week, pct(d), pct(observado), pct(lim_sup), pct(necesario), cubre),
+      col.names = c("Campaña", "Semana", "Descuento", "Aumento observado", "Límite superior (IC 95 %)",
+                    "Aumento necesario", "¿Puede cubrir el descuento?"),
+      caption = "Ingreso bruto diario de cada campaña frente a sus días vecinos")
+
+sin_ventas <- setdiff(campanas$campaign_name[campanas$campana_key != -1], efecto$campaign_name)
+```
+
+```{r campanas_graf, fig.height = 5}
+ggplot(efecto, aes(reorder(campaign_name, observado))) +
+  geom_pointrange(aes(y = observado, ymin = observado - (lim_sup - observado), ymax = lim_sup), color = azul) +
+  geom_point(aes(y = necesario), color = "#C0392B", shape = 4, size = 3) +
+  geom_hline(yintercept = 0, color = "grey50") +
+  coord_flip() +
+  scale_y_continuous(labels = percent) +
+  labs(title = "Aumento del ingreso bruto en cada campaña",
+       subtitle = "Punto e intervalo: aumento observado (IC 95 %); X roja: aumento necesario",
+       x = NULL, y = "Diferencia frente a los días vecinos sin campaña") +
+  theme_minimal()
+```
+
+**Interpretación.** `r ifelse(all(efecto$cubre == "No"), paste0("Ninguna de las ", nrow(efecto), " campañas con ventas alcanza el aumento que necesita, ni siquiera en el límite superior de su intervalo de confianza"), paste0(sum(efecto$cubre == "Sí"), " campañas podrían cubrir su descuento en el mejor caso"))`. Las de mayor aumento observado son `r efecto$campaign_name[1]` (`r pct(efecto$observado[1])`) y `r efecto$campaign_name[2]` (`r pct(efecto$observado[2])`), frente a un aumento necesario cercano a `r pct(mean(efecto$necesario[1:2]), 0)`; son las mejores candidatas para una prueba controlada. `r if (length(sin_ventas) > 0) paste0("La campaña ", paste(sin_ventas, collapse = ", "), " está registrada pero no tiene ventas, porque comparte la semana con otra campaña; en la práctica se ejecutaron ", nrow(efecto), " campañas.") else ""` Este resultado coincide con la matriz de evidencia de la Fase 3.
+
+# Oportunidades comerciales
+
+```{r oportunidades, echo = FALSE}
+top_cat <- head(cat_tabla$category_name, 3)
+baja_sat <- cat_tabla %>% filter(promedio < mean(ratings$ratings)) %>% head(3)
+
+oport <- data.frame(
+  Oportunidad = c("Recuperar ingreso cedido",
+                  "Medir antes de invertir",
+                  "Retener a los clientes en riesgo",
+                  "Mejorar la experiencia de compra",
+                  "Comunicar por la ocasión, no por el precio",
+                  "Ordenar el calendario de campañas"),
+  Evidencia = c(paste0(musd(sum(fact$subtotal) - sum(fact$monto_venta)), " USD cedidos en 7 años sin aumento de ventas; ningún segmento depende del descuento"),
+                "Ninguna campaña tiene grupo de control; la pérdida de ventas al reducir el descuento (lambda) no se ha medido",
+                paste0(riesgo_seg$clientes, " clientes de alto valor generan ", riesgo_seg$pct_ing, " del ingreso y llevan ", riesgo_seg$recencia, " días sin comprar"),
+                paste0("Calificación de ", round(mean(ratings$ratings), 2), " y ", pct(mean(ratings$sentiment == "bad"), 0), " de reseñas negativas; ", pct(prod_envio, 0), " de las devoluciones por producto o envío"),
+                "Los clientes compran igual con o sin descuento y las campañas no atraen a un segmento particular",
+                ifelse(length(sin_ventas) > 0, paste0(paste(sin_ventas, collapse = ", "), " está definida pero nunca vendió"), "Campañas en semanas fijas del año")),
+  Accion = c("Aplicar el descuento fijo de 5 % en todas las campañas (escenario elegido en la modelización y confirmado por Finanzas)",
+             paste0("Prueba controlada en ", efecto$campaign_name[1], " y ", efecto$campaign_name[2], ": la mitad de los clientes, elegida al azar, recibe la oferta y la otra mitad no"),
+             "Contacto proactivo y beneficios sin descuento (acceso anticipado, atención preferente) con parte del presupuesto liberado",
+             paste0("Revisar productos peor calificados en las categorías de mayor peso (", paste(baja_sat$category_name, collapse = ", "), ") y la calidad de envío y proveedores"),
+             paste0("Campañas temáticas centradas en la temporada, novedades y las categorías líderes (", paste(top_cat, collapse = ", "), ")"),
+             "Retirar las campañas sin ventas y evitar dos campañas en la misma semana"))
+kable(oport, col.names = c("Oportunidad", "Evidencia", "Acción"), caption = "Oportunidades comerciales")
+```
+
+## Diseño de la prueba controlada
+
+La prueba controlada es la forma de **medir** la pérdida de ventas que la evaluación financiera tuvo que suponer:
+
+1. **Diseño:** en `r efecto$campaign_name[1]` y `r efecto$campaign_name[2]`, los clientes se asignan al azar a dos grupos: uno recibe el descuento de 5 % y el otro no.
+2. **Medición:** órdenes, unidades e ingreso bruto y neto por cliente en la semana de la campaña y en las cuatro siguientes.
+3. **Regla de decisión:** la campaña se mantiene solo si el ingreso bruto del grupo con oferta supera al del grupo sin oferta en más del aumento necesario, *d* / (1 − *d*), que para 5 % es `r pct(0.05 / 0.95)`.
+4. **Uso del resultado:** si la diferencia entre grupos es cercana a cero, se confirma que λ ≈ 0 y la empresa puede avanzar en la Fase 5 hacia eliminar más descuentos; si es mayor, el descuento de 5 % se mantiene.
+
+Esta prueba encaja en el plan trimestral de la meta SMART: se implementa en el trimestre 1 y su resultado orienta el ajuste del trimestre 2.
+
+## Indicadores de seguimiento para el tablero de BI (Fase 6)
+
+| Indicador | Valor actual | Qué vigilar al aplicar la nueva política |
+|---|---|---|
+| Tasa de retención anual | `r pct(mean(retencion$retencion, na.rm = TRUE))` | Que no baje: sería la señal de que los clientes reaccionan a la reducción del descuento |
+| Órdenes por cliente al año | `r round(mean(clientes_kpi$ordenes) / anios, 1)` | Que se mantenga |
+| Clientes en riesgo (alto valor) | `r riesgo_seg$clientes` | Que bajen con las acciones de retención |
+| Diferencia de ingreso bruto entre grupo con oferta y sin oferta | Sin medir | Resultado de la prueba controlada |
+| Calificación promedio | `r round(mean(ratings$ratings), 2)` | Que suba con las mejoras de calidad |
+| Devoluciones por 100 líneas | `r round(100 * nrow(devol) / nrow(fact), 2)` | Que baje |
+
+# Conclusiones
+
+- **Mercado:** las ventas son planas entre años y meses, y están repartidas entre 20 categorías y cinco medios de pago, sin un segmento de mercado dominante.
+- **Clientes:** `r nrow(clientes_kpi)` clientes muy fieles, que compran `r round(mean(clientes_kpi$ordenes) / anios, 1)` veces al año, con retención de `r pct(mean(retencion$retencion, na.rm = TRUE))` y gasto muy poco concentrado (Gini = `r round(gini, 2)`).
+- **Segmentación:** el modelo RFM identifica seis segmentos; el de clientes en riesgo de alto valor es el prioritario para retención. Ningún segmento ni cliente depende del descuento (*p* `r fp(chi_homog$p.value)`), y el ingreso en riesgo al reducirlo (`r pct(riesgo_prudente, 2)` con el criterio prudente) es menor que el supuesto conservador de Finanzas, lo que **respalda la política de descuento fijo de 5 %**.
+- **Campañas:** ninguna campaña alcanza el aumento necesario para cubrir su descuento; las dos con mayor aumento observado se proponen para una prueba controlada que mida el efecto real de la oferta.
+- **Oportunidades:** la palanca comercial no está en el precio, sino en la **experiencia de compra** y en la **retención** de los clientes de alto valor; los indicadores propuestos se incorporarán al tablero de la Fase 6.
+
+```{r cierre, include = FALSE}
+dbDisconnect(con_dw)
+dbDisconnect(con_oltp)
+```

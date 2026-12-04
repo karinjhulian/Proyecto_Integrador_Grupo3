@@ -1,0 +1,362 @@
+createOrReplace
+
+	table _Medidas
+
+		measure 'Ingreso bruto' = SUM ( Ventas[ingreso_bruto] )
+			formatString: \$#,0
+			displayFolder: Ventas
+
+		measure 'Ingreso neto' = SUM ( Ventas[ingreso_neto] )
+			formatString: \$#,0
+			displayFolder: Ventas
+
+		measure 'Descuento cedido' = SUM ( Ventas[descuento_cedido] )
+			formatString: \$#,0
+			displayFolder: Ventas
+
+		measure '% Descuento' = DIVIDE ( [Descuento cedido], [Ingreso bruto] )
+			formatString: 0.00%
+			displayFolder: Ventas
+
+		measure 'Unidades vendidas' = SUM ( Ventas[unidades] )
+			formatString: #,0
+			displayFolder: Ventas
+
+		measure 'Número de órdenes' = DISTINCTCOUNT ( Ventas[order_id] )
+			formatString: #,0
+			displayFolder: Ventas
+
+		measure 'Clientes activos' = DISTINCTCOUNT ( Ventas[cliente_key] )
+			formatString: #,0
+			displayFolder: Ventas
+
+		measure 'Valor medio de la orden' = DIVIDE ( [Ingreso neto], [Número de órdenes] )
+			formatString: \$#,0
+			displayFolder: Ventas
+
+		measure 'Ventas período anterior' =
+				SWITCH (
+				    TRUE (),
+				    ISINSCOPE ( Calendario[Año-Mes] ),      CALCULATE ( [Ingreso neto], DATEADD ( Calendario[Date], -1, MONTH ) ),
+				    ISINSCOPE ( Calendario[Año-Semestre] ), CALCULATE ( [Ingreso neto], DATEADD ( Calendario[Date], -6, MONTH ) ),
+				    ISINSCOPE ( Calendario[Año] ),          CALCULATE ( [Ingreso neto], DATEADD ( Calendario[Date], -1, YEAR ) )
+				)
+			formatString: \$#,0
+			displayFolder: Períodos
+
+		measure 'Variación vs período anterior' = DIVIDE ( [Ingreso neto] - [Ventas período anterior], [Ventas período anterior] )
+			formatString: 0.0%
+			displayFolder: Períodos
+
+		measure 'Ventas mismo período año anterior' = CALCULATE ( [Ingreso neto], SAMEPERIODLASTYEAR ( Calendario[Date] ) )
+			formatString: \$#,0
+			displayFolder: Períodos
+
+		measure 'Variación interanual' = DIVIDE ( [Ingreso neto] - [Ventas mismo período año anterior], [Ventas mismo período año anterior] )
+			formatString: 0.0%
+			displayFolder: Períodos
+
+		measure 'Ventas acumuladas del año' = TOTALYTD ( [Ingreso neto], Calendario[Date] )
+			formatString: \$#,0
+			displayFolder: Períodos
+
+		measure 'Promedio mensual de ventas' = AVERAGEX ( VALUES ( Calendario[Año-Mes] ), [Ingreso neto] )
+			formatString: \$#,0
+			displayFolder: Períodos
+
+		measure 'Color variación' = IF ( [Variación vs período anterior] >= 0, "#2E8B57", "#C0392B" )
+			displayFolder: Períodos
+
+		measure 'Monto por cliente' = DIVIDE ( [Ingreso neto], [Clientes activos] )
+			formatString: \$#,0
+			displayFolder: Clientes
+
+		measure 'Órdenes por cliente' = DIVIDE ( [Número de órdenes], [Clientes activos] )
+			formatString: #,0.0
+			displayFolder: Clientes
+
+		measure 'Ranking del cliente' =
+				IF ( HASONEVALUE ( Clientes[cliente] ),
+				     RANKX ( ALL ( Clientes[cliente] ), [Ingreso neto], , DESC, DENSE ) )
+			formatString: #,0
+			displayFolder: Clientes
+
+		measure '% del ingreso total' = DIVIDE ( [Ingreso neto], CALCULATE ( [Ingreso neto], ALL ( Clientes ) ) )
+			formatString: 0.00%
+			displayFolder: Clientes
+
+		measure '% Ingreso de los 10 mejores clientes' =
+				DIVIDE (
+				    CALCULATE ( [Ingreso neto], TOPN ( 10, ALL ( Clientes[cliente] ), [Ingreso neto] ) ),
+				    CALCULATE ( [Ingreso neto], ALL ( Clientes ) ) )
+			formatString: 0.0%
+			displayFolder: Clientes
+
+		measure 'Número de países' = DISTINCTCOUNT ( Clientes[pais] )
+			formatString: #,0
+			displayFolder: Clientes
+
+		measure '% Participación' = DIVIDE ( [Ingreso neto], CALCULATE ( [Ingreso neto], ALLSELECTED ( Producto ) ) )
+			formatString: 0.00%
+			displayFolder: Productos
+
+		measure '% Participación en unidades' = DIVIDE ( [Unidades vendidas], CALCULATE ( [Unidades vendidas], ALLSELECTED ( Producto ) ) )
+			formatString: 0.00%
+			displayFolder: Productos
+
+		measure 'Productos vendidos' = DISTINCTCOUNT ( Ventas[producto_key] )
+			formatString: #,0
+			displayFolder: Productos
+
+		measure 'Precio medio por unidad' = DIVIDE ( [Ingreso neto], [Unidades vendidas] )
+			formatString: \$#,0.00
+			displayFolder: Productos
+
+		measure 'Proveedores activos' = DISTINCTCOUNT ( Ventas[proveedor_key] )
+			formatString: #,0
+			displayFolder: Proveedores
+
+		measure 'Productos comercializados' = DISTINCTCOUNT ( Ventas[producto_key] )
+			formatString: #,0
+			displayFolder: Proveedores
+
+		measure 'Productos por proveedor (promedio)' = AVERAGEX ( VALUES ( Proveedor[proveedor_key] ), [Productos comercializados] )
+			formatString: #,0
+			displayFolder: Proveedores
+
+		measure '% Participación del proveedor' = DIVIDE ( [Ingreso neto], CALCULATE ( [Ingreso neto], ALLSELECTED ( Proveedor ) ) )
+			formatString: 0.00%
+			displayFolder: Proveedores
+
+		measure 'Método de pago principal' = CONCATENATEX ( TOPN ( 1, VALUES ( 'Medio de pago'[metodo_pago] ), [Ingreso neto] ), 'Medio de pago'[metodo_pago] )
+			displayFolder: Pagos
+
+		measure '% Órdenes del método' = DIVIDE ( [Número de órdenes], CALCULATE ( [Número de órdenes], ALL ( 'Medio de pago' ) ) )
+			formatString: 0.0%
+			displayFolder: Pagos
+
+		measure '% Monto del método' = DIVIDE ( [Ingreso neto], CALCULATE ( [Ingreso neto], ALL ( 'Medio de pago' ) ) )
+			formatString: 0.0%
+			displayFolder: Pagos
+
+		measure '% Órdenes con campaña' = DIVIDE ( CALCULATE ( [Número de órdenes], Ventas[tipo_venta] = "Con campaña" ), [Número de órdenes] )
+			formatString: 0.0%
+			displayFolder: Campañas
+
+		measure 'Días de venta' = DISTINCTCOUNT ( Ventas[fecha] )
+			formatString: #,0
+			displayFolder: Campañas
+
+		measure 'Venta diaria promedio' = DIVIDE ( [Ingreso neto], [Días de venta] )
+			formatString: \$#,0
+			displayFolder: Campañas
+
+		measure 'Unidades por orden' = DIVIDE ( [Unidades vendidas], [Número de órdenes] )
+			formatString: #,0.0
+			displayFolder: Campañas
+
+		measure 'Venta diaria con campaña' = CALCULATE ( [Venta diaria promedio], Ventas[tipo_venta] = "Con campaña" )
+			formatString: \$#,0
+			displayFolder: Campañas
+
+		measure 'Venta diaria sin campaña' = CALCULATE ( [Venta diaria promedio], Ventas[tipo_venta] = "Sin campaña" )
+			formatString: \$#,0
+			displayFolder: Campañas
+
+		measure 'Diferencia diaria con campaña' = DIVIDE ( [Venta diaria con campaña], [Venta diaria sin campaña] ) - 1
+			formatString: 0.0%
+			displayFolder: Campañas
+
+		measure 'Descuento promedio en campaña' = CALCULATE ( [% Descuento], Ventas[tipo_venta] = "Con campaña" )
+			formatString: 0.0%
+			displayFolder: Campañas
+
+		measure 'Aumento necesario' =
+				VAR d = [Descuento promedio en campaña]
+				RETURN DIVIDE ( d, 1 - d )
+			formatString: 0.0%
+			displayFolder: Campañas
+
+		measure 'Aumento observado promedio' = AVERAGE ( 'Efecto campañas'[aumento_observado] )
+			formatString: 0.0%
+			displayFolder: Campañas
+
+		measure 'Campañas que cubren su descuento' = CALCULATE ( COUNTROWS ( 'Efecto campañas' ), 'Efecto campañas'[cubre_descuento] = "Sí" )
+			formatString: #,0
+			displayFolder: Campañas
+
+		measure 'Descuento cedido período anterior' =
+				SWITCH (
+				    TRUE (),
+				    ISINSCOPE ( Calendario[Año-Mes] ),      CALCULATE ( [Descuento cedido], DATEADD ( Calendario[Date], -1, MONTH ) ),
+				    ISINSCOPE ( Calendario[Año-Semestre] ), CALCULATE ( [Descuento cedido], DATEADD ( Calendario[Date], -6, MONTH ) ),
+				    ISINSCOPE ( Calendario[Año] ),          CALCULATE ( [Descuento cedido], DATEADD ( Calendario[Date], -1, YEAR ) )
+				)
+			formatString: \$#,0
+			displayFolder: Descuentos
+
+		measure '% Del descuento total' = DIVIDE ( [Descuento cedido], CALCULATE ( [Descuento cedido], ALLSELECTED ( Producto ), ALLSELECTED ( 'Campaña' ) ) )
+			formatString: 0.0%
+			displayFolder: Descuentos
+
+		measure 'Meta ingreso neto' = 109000000
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure 'Meta % descuento' = 0.015
+			formatString: 0.0%
+			displayFolder: Meta SMART
+
+		measure 'Ingreso bruto 2022' = CALCULATE ( [Ingreso bruto], REMOVEFILTERS ( Calendario ), Calendario[Año] = 2022 )
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure 'Ingreso neto 2022' = CALCULATE ( [Ingreso neto], REMOVEFILTERS ( Calendario ), Calendario[Año] = 2022 )
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure '% Descuento 2022' = CALCULATE ( [% Descuento], REMOVEFILTERS ( Calendario ), Calendario[Año] = 2022 )
+			formatString: 0.00%
+			displayFolder: Meta SMART
+
+		measure 'Descuento cedido actual (campañas)' = SUM ( 'Asignación óptima'[descuento_cedido_actual] )
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure 'Descuento cedido óptimo' = SUM ( 'Asignación óptima'[descuento_cedido_optimo] )
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure 'Ahorro anual' = [Descuento cedido actual (campañas)] - [Descuento cedido óptimo]
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure 'Ingreso neto proyectado' = [Ingreso neto 2022] + [Ahorro anual]
+			formatString: \$#,0
+			displayFolder: Meta SMART
+
+		measure '% Descuento proyectado' = DIVIDE ( [Descuento cedido óptimo], [Ingreso bruto 2022] )
+			formatString: 0.00%
+			displayFolder: Meta SMART
+
+		measure 'Crecimiento proyectado' = DIVIDE ( [Ingreso neto proyectado], [Ingreso neto 2022] ) - 1
+			formatString: 0.0%
+			displayFolder: Meta SMART
+
+		measure 'Cumple meta de ingreso' = IF ( ROUND ( [Ingreso neto proyectado], -5 ) >= [Meta ingreso neto], "Sí", "No" )
+			displayFolder: Meta SMART
+
+		measure 'Color meta ingreso' = IF ( [Cumple meta de ingreso] = "Sí", "#2E8B57", "#C0392B" )
+			displayFolder: Meta SMART
+
+		measure 'Tasa de recuperación del descuento' = 0
+			formatString: 0%
+			displayFolder: Meta SMART
+
+		measure 'Ingreso neto base trimestral' = SUM ( Metas[ingreso_neto_2022] )
+			formatString: \$#,0
+			displayFolder: Plan trimestral
+
+		measure 'Meta trimestral' = SUM ( Metas[meta_ingreso_neto] )
+			formatString: \$#,0
+			displayFolder: Plan trimestral
+
+		measure 'Mejora trimestral' = [Meta trimestral] - [Ingreso neto base trimestral]
+			formatString: \$#,0
+			displayFolder: Plan trimestral
+
+		measure 'Número de clientes' = COUNTROWS ( Clientes )
+			formatString: #,0
+			displayFolder: Clientes
+
+		measure '% Clientes' = DIVIDE ( [Número de clientes], CALCULATE ( [Número de clientes], REMOVEFILTERS ( Clientes ) ) )
+			formatString: 0.0%
+			displayFolder: Clientes
+
+		measure '% Ingreso neto del segmento' =
+				DIVIDE ( SUM ( Clientes[ingreso_neto] ),
+				         CALCULATE ( SUM ( Clientes[ingreso_neto] ), REMOVEFILTERS ( Clientes ) ) )
+			formatString: 0.0%
+			displayFolder: Clientes
+
+		measure 'Órdenes por cliente al año' = DIVIDE ( SUM ( Clientes[ordenes] ), [Número de clientes] ) / 7
+			formatString: #,0.0
+			displayFolder: Clientes
+
+		measure 'Clientes retenidos' =
+				VAR anio = MAX ( Calendario[Año] )
+				VAR actuales = VALUES ( Ventas[cliente_key] )
+				VAR siguientes =
+				    CALCULATETABLE ( VALUES ( Ventas[cliente_key] ), REMOVEFILTERS ( Calendario ), Calendario[Año] = anio + 1 )
+				RETURN COUNTROWS ( INTERSECT ( actuales, siguientes ) )
+			displayFolder: Clientes
+
+		measure 'Tasa de retención' =
+				VAR anios = FILTER ( VALUES ( Calendario[Año] ), Calendario[Año] < 2022 )
+				RETURN AVERAGEX ( anios, DIVIDE ( CALCULATE ( [Clientes retenidos] ), CALCULATE ( [Clientes activos] ) ) )
+			formatString: 0.0%
+			displayFolder: Clientes
+
+		measure 'Ingreso en riesgo' =
+				VAR p = DIVIDE ( CALCULATE ( SUM ( Clientes[ordenes_campana] ), REMOVEFILTERS ( Clientes ) ),
+				                 CALCULATE ( SUM ( Clientes[ordenes] ), REMOVEFILTERS ( Clientes ) ) )
+				VAR sobre_banda =
+				    FILTER ( Clientes,
+				             Clientes[dependencia_descuento] > p + 1.96 * SQRT ( p * ( 1 - p ) / Clientes[ordenes] ) )
+				RETURN DIVIDE ( SUMX ( sobre_banda, Clientes[ingreso_neto] * Clientes[dependencia_descuento] ),
+				                CALCULATE ( SUM ( Clientes[ingreso_neto] ), REMOVEFILTERS ( Clientes ) ) )
+			formatString: 0.00%
+			displayFolder: Clientes
+
+		measure 'Calificación promedio' = AVERAGE ( Calificaciones[calificacion] )
+			formatString: #,0.00
+			displayFolder: Experiencia
+
+		measure '% Reseñas positivas' =
+				DIVIDE ( CALCULATE ( COUNTROWS ( Calificaciones ), Calificaciones[sentimiento] = "Positiva" ),
+				         COUNTROWS ( Calificaciones ) )
+			formatString: 0%
+			displayFolder: Experiencia
+
+		measure 'Número de devoluciones' = COUNTROWS ( Devoluciones )
+			formatString: #,0
+			displayFolder: Experiencia
+
+		measure 'Devoluciones por 100 líneas' = DIVIDE ( [Número de devoluciones], CALCULATE ( COUNTROWS ( Ventas ), REMOVEFILTERS ( Calendario ) ) ) * 100
+			formatString: #,0.00
+			displayFolder: Experiencia
+
+		measure '% Devoluciones por producto o envío' = DIVIDE ( CALCULATE ( [Número de devoluciones], Devoluciones[tipo_motivo] = "Producto o envío" ), [Número de devoluciones] )
+			formatString: 0.0%
+			displayFolder: Experiencia
+
+		measure 'Lambda seleccionado' = SELECTEDVALUE ( 'Sensibilidad λ'[lambda], 0.075 )
+			formatString: 0.0%
+			displayFolder: Sensibilidad
+
+		measure 'Ingreso neto de la política' = SUM ( 'Sensibilidad λ'[ingreso_neto_anual] )
+			formatString: \$#,0
+			displayFolder: Sensibilidad
+
+		measure 'Título resumen' =
+				"Con la política de 5 % el ingreso neto llega a "
+				    & FORMAT ( [Ingreso neto proyectado] / 1e6, "0.0" ) & " M de USD (meta: 109.0 M)"
+			displayFolder: Títulos
+
+		measure 'Título sensibilidad' =
+				"Con λ = " & FORMAT ( [Lambda seleccionado], "0.0%" )
+				    & ", la optimización obtiene " & FORMAT (
+				        CALCULATE ( [Ingreso neto de la política], 'Sensibilidad λ'[politica] = "Optimización (modelo de la Fase 5)" ) / 1e6, "0.00" ) & " M"
+			displayFolder: Títulos
+
+		column Valor
+			dataType: int64
+			isHidden
+			formatString: 0
+			summarizeBy: none
+			isNameInferred
+			sourceColumn: [Valor]
+
+		partition _Medidas = calculated
+			mode: import
+			source = ROW ( "Valor", 0 )
